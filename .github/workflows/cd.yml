@@ -1,3 +1,4 @@
+
 name: CD
 
 # Runs only after CI (including publish) succeeded on main.
@@ -14,11 +15,14 @@ jobs:
   deploy:
     name: Deploy to Kubernetes
     if: github.event.workflow_run.conclusion == 'success'
-    # Local cluster => self-hosted runner on the machine that can reach it.
-    # Use "ubuntu-latest" instead if your cluster is publicly reachable.
+    # Local kind cluster => self-hosted runner on the machine that can reach it.
     runs-on: self-hosted
+    defaults:
+      run:
+        shell: bash
     env:
       KUBECONFIG: ${{ github.workspace }}/kubeconfig
+      MSYS_NO_PATHCONV: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,7 +30,7 @@ jobs:
 
       - name: Compute image reference
         run: |
-          VERSION=$(cat VERSION)
+          VERSION=$(tr -d '\r\n' < VERSION)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:v${VERSION}" >> "$GITHUB_ENV"
 
@@ -50,11 +54,7 @@ jobs:
 
       - name: Verify deployed version
         run: |
-          kubectl port-forward svc/taskapi 8080:80 &
-          PF=$!
-          sleep 5
-          RESPONSE=$(curl -fsS http://127.0.0.1:8080/version)
-          kill $PF
+          RESPONSE=$(kubectl exec deploy/taskapi -- python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:5000/version', timeout=3).read().decode())")
           echo "$RESPONSE"
           echo "$RESPONSE" | grep -q "\"${VERSION}\""
 
