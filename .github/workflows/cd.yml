@@ -1,0 +1,73 @@
+name: CD
+
+# Runs only after CI (including publish) succeeded on main.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Kubernetes
+    if: github.event.workflow_run.conclusion == 'success'
+    # Local cluster => self-hosted runner on the machine that can reach it.
+    # Use "ubuntu-latest" instead if your cluster is publicly reachable.
+    runs-on: self-hosted
+    env:
+      KUBECONFIG: ${{ github.workspace }}/kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Compute image reference
+        run: |
+          VERSION=$(cat VERSION)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:v${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Configure cluster access
+        run: echo "${{ secrets.KUBE_CONFIG_B64 }}" | base64 -d > "$KUBECONFIG"
+
+      - name: Apply configuration
+        env:
+          API_KEY: ${{ secrets.APP_API_KEY }}
+        run: |
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl create secret generic taskapi-secret \
+            --from-literal=API_KEY="$API_KEY" --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy new image
+        run: sed "s|IMAGE_PLACEHOLDER|${IMAGE}|" k8s/deployment.yaml | kubectl apply -f -
+
+      - name: Wait for rollout
+        run: kubectl rollout status deployment/taskapi --timeout=120s
+
+      - name: Verify deployed version
+        run: |
+          kubectl port-forward svc/taskapi 8080:80 &
+          PF=$!
+          sleep 5
+          RESPONSE=$(curl -fsS http://127.0.0.1:8080/version)
+          kill $PF
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q "\"${VERSION}\""
+
+      - name: Roll back on failure
+        if: failure()
+        run: kubectl rollout undo deployment/taskapi
+
+      - name: Report result
+        if: always()
+        run: |
+          echo "### Deployment ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: \`${IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup kubeconfig
+        if: always()
+        run: rm -f "$KUBECONFIG"

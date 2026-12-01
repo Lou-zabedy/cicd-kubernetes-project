@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: taskapi-config
+data:
+  APP_ENV: "kubernetes"
+  PORT: "5000"
