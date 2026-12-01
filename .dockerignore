@@ -1,0 +1,11 @@
+.git
+.github
+k8s
+docs
+tests
+__pycache__
+*.pyc
+venv
+.env
+*.md
+requirements-dev.txt
